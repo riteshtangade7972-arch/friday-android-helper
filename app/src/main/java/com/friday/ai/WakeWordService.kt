@@ -20,14 +20,18 @@ class WakeWordService : Service(), RecognitionListener {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private val handler = Handler(Looper.getMainLooper())
+
     private var listening = false
+    private var speaking = false
+    private var stopped = false
 
     override fun onCreate() {
         super.onCreate()
+
         startForeground(1, createNotification())
 
-        tts = TextToSpeech(this) {
-            if (it == TextToSpeech.SUCCESS) {
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("en", "IN")
             }
         }
@@ -35,7 +39,7 @@ class WakeWordService : Service(), RecognitionListener {
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(this)
-            startListening()
+            scheduleListening(2000)
         }
     }
 
@@ -60,13 +64,24 @@ class WakeWordService : Service(), RecognitionListener {
 
         return builder
             .setContentTitle("FRIDAY is active")
-            .setContentText("Friday is listening")
+            .setContentText("Friday assistant is running")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
     }
 
+    private fun scheduleListening(delay: Long = 3000) {
+        if (stopped) return
+
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            if (!stopped && !speaking && !listening) {
+                startListening()
+            }
+        }, delay)
+    }
+
     private fun startListening() {
-        if (listening) return
+        if (stopped || speaking || listening) return
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -82,7 +97,7 @@ class WakeWordService : Service(), RecognitionListener {
             recognizer?.startListening(intent)
         } catch (e: Exception) {
             listening = false
-            retryListening()
+            scheduleListening(5000)
         }
     }
 
@@ -96,26 +111,27 @@ class WakeWordService : Service(), RecognitionListener {
         val heard = matches?.firstOrNull()?.lowercase(Locale.ROOT) ?: ""
 
         if (heard.contains("friday")) {
+            speaking = true
+
             tts?.speak(
                 "Yes Ritesh!",
                 TextToSpeech.QUEUE_FLUSH,
                 null,
                 "friday_reply"
             )
+
+            handler.postDelayed({
+                speaking = false
+                scheduleListening(3000)
+            }, 2500)
+        } else {
+            scheduleListening(3000)
         }
-
-        retryListening()
-    }
-
-    private fun retryListening() {
-        handler.postDelayed({
-            if (!listening) startListening()
-        }, 1000)
     }
 
     override fun onError(error: Int) {
         listening = false
-        retryListening()
+        scheduleListening(5000)
     }
 
     override fun onReadyForSpeech(params: Bundle?) {}
@@ -127,8 +143,11 @@ class WakeWordService : Service(), RecognitionListener {
     override fun onEvent(eventType: Int, params: Bundle?) {}
 
     override fun onDestroy() {
+        stopped = true
         handler.removeCallbacksAndMessages(null)
+        recognizer?.cancel()
         recognizer?.destroy()
+        tts?.stop()
         tts?.shutdown()
         super.onDestroy()
     }
